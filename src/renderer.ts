@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { type Calibration, type Profile, profiles, opticalUniforms, viewOffset } from './calibration';
 import {createGlassEnvironment} from './glass';
 import {cameraDistance, focalDistance, setViewCamera} from './focus';
+import {FocusGuide} from './focus-guide';
 export type OutputMode = 'hologram' | 'quilt' | 'test' | 'preview';
 // Original, single-pass lenticular interlacer. RGB channels sample their own view.
 // Tile coordinates are clamped by half a texel to avoid bleeding adjacent views.
@@ -63,6 +64,7 @@ export class PortraitRenderer {
   private calibration: Calibration | null = null;
   private glassEnvironment:THREE.WebGLRenderTarget|undefined;
   private resetEnvironment=()=>{this.glassEnvironment?.dispose();this.glassEnvironment=undefined;};
+  private focusGuide: FocusGuide | undefined;
   frames = 0;
   lastSubmitMs = 0;
   constructor(readonly canvas: HTMLCanvasElement) {
@@ -96,7 +98,7 @@ export class PortraitRenderer {
       for (const [key, value] of Object.entries({center:calibration.center,invView:calibration.invView,flipX:calibration.flipImageX,flipY:calibration.flipImageY,flipSubp:calibration.flipSubp})) this.material.uniforms[key].value=value;
     }
   }
-  render(scene: THREE.Scene, mode: OutputMode, width: number, height: number, zoom = 1, focusDepth = 0) {
+  render(scene: THREE.Scene, mode: OutputMode, width: number, height: number, zoom = 1, focusDepth = 0, showFocusGuide = false) {
     if (mode === 'hologram' && !this.calibration) throw new Error('Import your Portrait calibration before holographic output.');
     const begin = performance.now();
     if (this.canvas.width !== width || this.canvas.height !== height) this.renderer.setSize(width,height,false);
@@ -120,12 +122,14 @@ export class PortraitRenderer {
       }
     }
     const camera=this.camera, distance=cameraDistance(zoom), focus=focalDistance(zoom,focusDepth);
+    const guide=mode==='preview'&&showFocusGuide?(this.focusGuide??=new FocusGuide()):undefined;
+    guide?.target.setSize(width,height);
     scene.updateMatrixWorld(true);
     const oldAuto=scene.matrixWorldAutoUpdate; scene.matrixWorldAutoUpdate=false;
     try {
       if (mode !== 'test') {
         const preview=mode==='preview';
-        r.setRenderTarget(preview ? null : this.target);
+        r.setRenderTarget(preview ? guide?.target??null : this.target);
         r.setScissorTest(false); r.setViewport(0,0,preview?width:this.target.width,preview?height:this.target.height); r.clear();
         const n=preview?1:count;
         for(let i=0;i<n;i++) {
@@ -147,6 +151,7 @@ export class PortraitRenderer {
         }
       }
     } finally { scene.matrixWorldAutoUpdate=oldAuto; r.setScissorTest(false); }
+    if(guide) guide.composite(r,camera,focus,width,height,scene.userData.focusBackdropZ);
     if(mode!=='preview') {
       r.setRenderTarget(null); r.setViewport(0,0,width,height); r.clear();
       this.material.uniforms.mode.value=mode==='quilt'?1:mode==='test'?2:0;
@@ -154,5 +159,5 @@ export class PortraitRenderer {
     }
     this.frames++; this.lastSubmitMs=performance.now()-begin;
   }
-  dispose() { this.canvas.removeEventListener('webglcontextrestored',this.resetEnvironment);this.resetEnvironment();this.target.dispose(); this.plane.dispose(); this.material.dispose(); this.renderer.dispose(); }
+  dispose() { this.canvas.removeEventListener('webglcontextrestored',this.resetEnvironment);this.resetEnvironment();this.focusGuide?.dispose();this.target.dispose(); this.plane.dispose(); this.material.dispose(); this.renderer.dispose(); }
 }
