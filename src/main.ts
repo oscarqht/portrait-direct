@@ -168,7 +168,7 @@ if(output) {
       <p id="notice" role="alert"></p>
     </section><aside>
       <section class="panel"><div class="section-label"><span>01</span><h2>Connect your Portrait</h2></div><p id="device-help">Connect HDMI and USB power. Use the native app for exact-pixel output.</p>
-        <label for="display">Output display</label><select id="display"><option>No Portrait connected</option></select>
+        <label for="display">Output display</label><select id="display"><option>${native?'Checking for displays…':'Native macOS app required'}</option></select>
         <button id="calibration" class="secondary full">Import calibration <span>↗</span></button><input id="calibration-file" type="file" accept=".json,application/json" hidden>
         <div class="cal-status" id="cal-status">Calibration needed for 3D output</div>
       </section>
@@ -277,19 +277,20 @@ function refresh() {
   document.querySelector('#zoom-value')!.textContent=`${Math.round(settings.zoom*100)}%`;
   (document.querySelector('#mode') as HTMLSelectElement).value=settings.mode;
   const select=document.querySelector<HTMLSelectElement>('#display')!;
-  const eligible=host.displays.filter(d=>!d.builtIn);
+  const eligible=native?host.displays.filter(d=>!d.builtIn):[];
   if(!eligible.some(d=>d.id===selectedDisplay))selectedDisplay=eligible.find(d=>d.valid)?.id;
   select.replaceChildren();
-  if(!eligible.length)select.add(new Option('No external display detected',''));
+  select.disabled=!eligible.length;
+  if(!eligible.length)select.add(new Option(native?'No external display detected':'Native macOS app required',''));
   eligible.forEach(d=>{const option=new Option(`${d.name} · ${d.width} × ${d.height}${d.valid?'':` · ${d.reason}`}`,String(d.id));option.disabled=!d.valid;option.selected=d.id===selectedDisplay;select.add(option);});
   const target=eligible.find(d=>d.id===selectedDisplay&&d.valid);
   const present=document.querySelector<HTMLButtonElement>('#present')!;
   present.textContent=host.presenting?'Stop output':modelLoading?'Loading model…':'Start output ↗';
   present.disabled=!host.presenting&&(!native||!target||modelLoading||!!modelError||(settings.mode==='hologram'&&!settings.calibration));
-  document.querySelector('#output-hint')!.textContent=host.presenting?(host.outputReady?'Output stays on the selected display. Escape stops it.':'Preparing the model for your Portrait…'):settings.mode==='test'?'Static test needs no calibration and renders once.':'Exact-pixel output requires a connected Portrait; holograms also need its calibration.';
+  document.querySelector('#output-hint')!.textContent=host.presenting?(host.outputReady?'Output stays on the selected display. Escape stops it.':'Preparing the model for your Portrait…'):!native?'Open Portrait Direct.app on the Mac connected to the Portrait to start output.':settings.mode==='test'?'Static test needs no calibration and renders once.':'Exact-pixel output requires a connected Portrait; holograms also need its calibration.';
   document.querySelector<HTMLElement>('#presenting-cover')!.hidden=!host.presenting;
-  document.querySelector('#device-help')!.textContent=native?'Use HDMI + USB power. Set the Portrait as an extended 1536 × 2048 display.':'Explore the scene here. Open Portrait Direct.app to discover displays and project to the device.';
-  document.querySelector('#events')!.textContent=host.events.length?host.events.join('\n'):'No hardware connected. No hardware fix has been verified.';
+  document.querySelector('#device-help')!.textContent=native?'Use HDMI + USB power. Set the Portrait as an extended 1536 × 2048 display.':'This browser preview does not detect displays. Open Portrait Direct.app on the Mac connected to the Portrait to select it and start output.';
+  document.querySelector('#events')!.textContent=!native?'Hardware diagnostics are available in Portrait Direct.app.':host.events.length?host.events.join('\n'):'No display events yet.';
 }
 function refreshFocus(aspect?:number) {
   const depth=settings.focusPoint?currentFocusDepth:settings.focusDepth;
