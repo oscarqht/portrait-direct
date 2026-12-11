@@ -21,6 +21,8 @@ open "build/Portrait Direct.app"
 
 For browser preview, use `npm run dev`, then open the printed localhost URL. Browsers preview scenes and import models/calibration; exact display selection is provided by the native app.
 
+For a compiled browser build and private Tailscale access, see the [production web service guide](docs/production-web.md).
+
 ## Connect the device
 
 1. Connect HDMI and USB power. Start with the Mac's built-in HDMI port to remove a hub/adapter as a variable. The vendor requires adapters capable of at least 4K at 30 Hz for Portrait.
