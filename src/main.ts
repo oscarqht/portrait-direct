@@ -4,17 +4,20 @@ import { loadImportedModel, modelFormat } from './model';
 import { parseCalibration, profiles, type Calibration, type Profile } from './calibration';
 import { PortraitRenderer, type OutputMode } from './renderer';
 import { cameraDistance, focalDistance, focusDepthLimit, setViewCamera, worldFocus, type FocusPoint } from './focus';
+import { normalizeAngle } from './rotation';
 import { FrameScheduler } from './scheduler';
 import { createScene, disposeObject, type SceneKind } from './scene';
 
-interface Settings { profile:Profile; animate:boolean; mode:OutputMode; scene:SceneKind; zoom:number; yaw:number; focusDepth:number; focusPoint?:FocusPoint; calibration:Calibration|null; modelUrl?:string; modelName?:string }
+interface Settings { profile:Profile; animate:boolean; mode:OutputMode; scene:SceneKind; zoom:number; yaw:number; pitch:number; roll:number; focusDepth:number; focusPoint?:FocusPoint; calibration:Calibration|null; modelUrl?:string; modelName?:string }
 interface Display { id:number; name:string; width:number; height:number; builtIn:boolean; mirrored:boolean; valid:boolean; reason:string }
 interface Host { displays:Display[]; presenting:boolean; outputReady?:boolean; lowPower:boolean; suspended:boolean; events:string[]; settings?:Settings; message?:string }
 declare global { interface Window { webkit?:{messageHandlers:{portrait:{postMessage:(data:unknown)=>void}}}; portraitReceive?:(event:any)=>void; portraitDebug?:()=>unknown } }
 const native=!!window.webkit?.messageHandlers.portrait;
 const output=new URLSearchParams(location.search).has('output');
 const app=document.querySelector<HTMLDivElement>('#app')!;
-let settings:Settings={profile:'balanced',animate:false,mode:'hologram',scene:'triangle',zoom:1,yaw:0,focusDepth:0,calibration:null};
+const defaultRotation={yaw:0,pitch:0,roll:0};
+const rotationAxes=[['yaw','Yaw (Y)'],['pitch','Pitch (X)'],['roll','Roll (Z)']] as const;
+let settings:Settings={profile:'balanced',animate:false,mode:'hologram',scene:'triangle',zoom:1,...defaultRotation,focusDepth:0,calibration:null};
 try { const saved=JSON.parse(localStorage.getItem('portrait-settings')??'null'); if(saved) settings=sanitize(saved); } catch { /* Optional cache; native host also persists settings. */ }
 let host:Host={displays:[],presenting:false,lowPower:false,suspended:false,events:[]};
 let selectedDisplay:number|undefined;
@@ -37,7 +40,7 @@ function sanitize(raw:Partial<Settings>):Settings {
     mode: raw.mode && ['hologram','quilt','test'].includes(raw.mode)?raw.mode:'hologram',
     scene:raw.scene==='orbital'||raw.scene==='furry'||raw.scene==='glass'?raw.scene:'triangle',
     zoom:typeof raw.zoom==='number'&&Number.isFinite(raw.zoom)?Math.min(3,Math.max(0.5,raw.zoom)):1,
-    yaw:typeof raw.yaw==='number'&&Number.isFinite(raw.yaw)?raw.yaw:0,
+    yaw:normalizeAngle(raw.yaw), pitch:normalizeAngle(raw.pitch), roll:normalizeAngle(raw.roll),
     focusDepth:typeof raw.focusDepth==='number'&&Number.isFinite(raw.focusDepth)?Math.min(focusDepthLimit,Math.max(-focusDepthLimit,raw.focusDepth)):0,
     focusPoint:Array.isArray(raw.focusPoint)&&raw.focusPoint.length===3&&raw.focusPoint.every(v=>typeof v==='number'&&Number.isFinite(v)&&Math.abs(v)<=10)?[...raw.focusPoint] as FocusPoint:undefined,
     calibration:raw.calibration?parseCalibration(raw.calibration):null,
@@ -87,8 +90,8 @@ function setupRenderer(canvas:HTMLCanvasElement) {
         const moving=settings.animate&&!modelLoading&&settings.mode!=='test';
         if(moving&&previousTime!==undefined) animationTime+=Math.min((now-previousTime)/1000,0.1);
         previousTime=moving?now:undefined;
-        sceneState.content.rotation.y=settings.yaw+(settings.modelUrl||settings.scene==='orbital'?animationTime*0.25:0);
-        sceneState.content.rotation.x=0.12;
+        const spin=settings.modelUrl||settings.scene==='orbital'?animationTime*0.25:0;
+        sceneState.content.rotation.set(0.12+settings.pitch,settings.yaw+spin,settings.roll);
         sceneState.update(animationTime);
         sceneState.content.updateWorldMatrix(true,false);
         currentFocusDepth=settings.focusPoint?worldFocus(sceneState.content,settings.focusPoint).z:settings.focusDepth;
@@ -176,6 +179,11 @@ if(output) {
         <label for="scene">Scene</label><select id="scene"><option value="triangle">Purple triangle · Working</option><option value="furry">Furry triangle · Working</option><option value="glass">Liquid glass triangle · Working</option><option value="orbital">Orbital study</option><option value="model" disabled>Imported model</option></select>
         <div class="quality" role="group" aria-label="Rendering quality"><button data-profile="eco">Eco</button><button data-profile="balanced">Balanced</button><button data-profile="detail">Detail</button></div><p class="hint" id="quality-hint"></p>
         <label for="zoom">Framing <output id="zoom-value">100%</output></label><input id="zoom" type="range" min="0.5" max="3" step="0.01" value="1">
+        <details class="rotation"><summary>Model rotation</summary>
+          ${rotationAxes.map(([axis,label])=>`<label for="rotate-${axis}">${label} <output id="rotate-${axis}-value" for="rotate-${axis}">0°</output></label><input id="rotate-${axis}" type="range" min="-180" max="180" step="1" value="0">`).join('')}
+          <button id="reset-rotation" type="button" class="text-button">Reset rotation</button>
+          <p class="hint">Angles are relative to the default pose. Drag the preview left or right to turn.</p>
+        </details>
         <label for="focus-depth">Focal plane <output id="focus-value"></output></label><input id="focus-depth" type="range" min="-2" max="2" step="0.01" value="0" aria-describedby="focus-hint">
         <p class="hint" id="focus-hint">Move toward the back (left) or front (right). Pick a point to keep it in focus as the model turns.</p>
         <div class="button-row"><button id="pick-focus" aria-pressed="false">Pick focus point</button><button id="reset-focus" class="text-button">Center focus</button></div>
@@ -197,9 +205,14 @@ if(output) {
   document.querySelector('#animate')!.addEventListener('click',()=>update({animate:!settings.animate}));
   document.querySelector('#scene')!.addEventListener('change',e=>{
     if(settings.modelUrl?.startsWith('blob:')) URL.revokeObjectURL(settings.modelUrl);
-    update({scene:(e.target as HTMLSelectElement).value as SceneKind,modelUrl:undefined,modelName:undefined,yaw:0});
+    update({scene:(e.target as HTMLSelectElement).value as SceneKind,modelUrl:undefined,modelName:undefined,...defaultRotation});
   });
   document.querySelector('#zoom')!.addEventListener('input',e=>update({zoom:Number((e.target as HTMLInputElement).value)}));
+  for(const [axis] of rotationAxes) {
+    const slider=document.querySelector<HTMLInputElement>(`#rotate-${axis}`)!;
+    slider.addEventListener('input',()=>update({[axis]:THREE.MathUtils.degToRad(slider.valueAsNumber)}));
+  }
+  document.querySelector('#reset-rotation')!.addEventListener('click',()=>update(defaultRotation));
   document.querySelector('#focus-depth')!.addEventListener('input',e=>{
     pickingFocus=false;update({focusDepth:Number((e.target as HTMLInputElement).value),focusPoint:undefined});
   });
@@ -216,12 +229,12 @@ if(output) {
     try { modelFormat(file.name); } catch(error) { report(String(error)); return; }
     if(file.size>64*1024*1024){report('Choose a self-contained GLB, STL or 3MF under 64 MB.');return;}
     if(settings.modelUrl?.startsWith('blob:')) URL.revokeObjectURL(settings.modelUrl);
-    update({modelUrl:URL.createObjectURL(file),modelName:file.name});
+    update({modelUrl:URL.createObjectURL(file),modelName:file.name,...defaultRotation});
   });
   document.querySelector('#reset')!.addEventListener('click',()=>{
     if(settings.modelUrl?.startsWith('blob:')) URL.revokeObjectURL(settings.modelUrl);
     animationTime=0; previousTime=undefined;pickingFocus=false;
-    update({scene:'triangle',modelUrl:undefined,modelName:undefined,yaw:0,zoom:1,focusDepth:0,focusPoint:undefined,animate:false});
+    update({scene:'triangle',modelUrl:undefined,modelName:undefined,...defaultRotation,zoom:1,focusDepth:0,focusPoint:undefined,animate:false});
   });
   document.querySelector('#display')!.addEventListener('change',e=>{selectedDisplay=Number((e.target as HTMLSelectElement).value);refresh();});
   document.querySelector('#present')!.addEventListener('click',()=>send(host.presenting?{type:'stop'}:{type:'present',displayId:selectedDisplay}));
@@ -275,6 +288,11 @@ function refresh() {
   document.querySelectorAll<HTMLElement>('[data-profile]').forEach(b=>b.classList.toggle('selected',b.dataset.profile===settings.profile));
   (document.querySelector('#zoom') as HTMLInputElement).value=String(settings.zoom);
   document.querySelector('#zoom-value')!.textContent=`${Math.round(settings.zoom*100)}%`;
+  for(const [axis] of rotationAxes) {
+    const degrees=Math.round(THREE.MathUtils.radToDeg(settings[axis]));
+    document.querySelector<HTMLInputElement>(`#rotate-${axis}`)!.value=String(degrees);
+    document.querySelector(`#rotate-${axis}-value`)!.textContent=`${degrees}°`;
+  }
   (document.querySelector('#mode') as HTMLSelectElement).value=settings.mode;
   const select=document.querySelector<HTMLSelectElement>('#display')!;
   const eligible=native?host.displays.filter(d=>!d.builtIn):[];
@@ -321,7 +339,7 @@ window.portraitReceive=(event)=>{
       update({},false);
       if(event.host.message&&!output&&event.host.message!=='Preparing Portrait output…')report(event.host.message);
     } else if(event.type==='calibration') update({calibration:parseCalibration(event.value)});
-    else if(event.type==='model')update({modelUrl:event.url,modelName:event.name});
+    else if(event.type==='model')update({modelUrl:event.url,modelName:event.name,...defaultRotation});
     else if(event.type==='error')report(event.message);
     else if(event.type==='metrics'&&!output) {
       document.querySelector('#submit')!.textContent=`${Number(event.submitMs).toFixed(1)} ms (output)`;
