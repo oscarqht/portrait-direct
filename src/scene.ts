@@ -13,7 +13,8 @@ export function createScene(kind:SceneKind='triangle',profile:Profile='balanced'
   if(triangle) {
     const pet=createTrianglePet(kind==='furry',kind==='glass'); content.add(pet.content);pet.setProfile(profile);
     if(kind==='glass') {
-      const grid=createGlassGrid(),worldGrid=new THREE.Matrix4().makeTranslation(0,0,-1.1);
+      const grid=createGlassGrid(),worldGrid=new THREE.Matrix4().makeTranslation(0,0,grid.position.z);
+      scene.userData.focusBackdropZ=grid.position.z;
       content.add(grid);grid.matrixAutoUpdate=false;scene.userData.portraitGlass=true;
       // Keep the stage stationary while the pet turns. Owning it under content
       // still lets the existing scene replacement path release every resource.

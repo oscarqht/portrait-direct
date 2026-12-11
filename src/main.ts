@@ -27,6 +27,13 @@ let sceneState:ReturnType<typeof createScene>|undefined;
 let modelToken=0, loadedModel:string|undefined, loadedScene:SceneKind='triangle', frameTotal=0, previousTime:number|undefined;
 let animationTime=0, fatal=false, pickingFocus=false;
 let currentFocusDepth=0;
+const focusGuideIdleMs=900;
+let focusGuideTimer:ReturnType<typeof setTimeout>|undefined;
+function hideFocusGuide() {
+  if(focusGuideTimer===undefined) return;
+  clearTimeout(focusGuideTimer);focusGuideTimer=undefined;
+  scheduler?.invalidate();
+}
 const focusCamera=new THREE.PerspectiveCamera(18,.75,.1,100);
 const focusRay=new THREE.Raycaster();
 let modelLoad:AbortController|undefined, modelLoading=false, modelError='', installedModel:string|undefined, outputReady=false;
@@ -50,8 +57,9 @@ function sanitize(raw:Partial<Settings>):Settings {
 }
 function effectiveProfile() { return host.lowPower?'eco':settings.profile; }
 function update(patch:Partial<Settings>,broadcast=true) {
-  if(!('focusPoint' in patch)&&(('modelUrl' in patch&&patch.modelUrl!==settings.modelUrl)||('scene' in patch&&patch.scene!==settings.scene))) {
-    patch={...patch,focusDepth:0,focusPoint:undefined};pickingFocus=false;
+  if (('modelUrl' in patch&&patch.modelUrl!==settings.modelUrl)||('scene' in patch&&patch.scene!==settings.scene)) {
+    hideFocusGuide();
+    if(!('focusPoint' in patch)) {patch={...patch,focusDepth:0,focusPoint:undefined};pickingFocus=false;}
   }
   settings=sanitize({...settings,...patch});
   if (!output) {
@@ -96,8 +104,12 @@ function setupRenderer(canvas:HTMLCanvasElement) {
         sceneState.content.updateWorldMatrix(true,false);
         currentFocusDepth=settings.focusPoint?worldFocus(sceneState.content,settings.focusPoint).z:settings.focusDepth;
         const box=canvas.getBoundingClientRect();
-        if(!output) refreshFocus(box.width/box.height);
-        render.render(sceneState.scene,output?settings.mode:'preview',output?1536:Math.max(1,Math.round(box.width)),output?2048:Math.max(1,Math.round(box.height)),settings.zoom,currentFocusDepth);
+        const showFocusGuide=!output&&!modelLoading&&focusGuideTimer!==undefined;
+        if(!output) {
+          refreshFocus(box.width/box.height);
+          document.querySelector<HTMLElement>('#focus-guide-badge')!.hidden=!showFocusGuide;
+        }
+        render.render(sceneState.scene,output?settings.mode:'preview',output?1536:Math.max(1,Math.round(box.width)),output?2048:Math.max(1,Math.round(box.height)),settings.zoom,currentFocusDepth,showFocusGuide);
         frameTotal=render.frames;
         if(output&&!outputReady&&!modelLoading&&!modelError&&(!settings.modelUrl||installedModel===settings.modelUrl)) {
           outputReady=true;setLoadingMessage('');send({type:'outputReady'});
@@ -139,6 +151,7 @@ async function loadModel(url?:string) {
     if(token!==modelToken) { disposeObject(model); return; }
     const group=new THREE.Group(); group.add(model);
     disposeObject(sceneState.content); sceneState.scene.remove(sceneState.content);
+    delete sceneState.scene.userData.focusBackdropZ;
     sceneState.content=group; sceneState.update=()=>{}; sceneState.setProfile=()=>{}; sceneState.scene.add(group);
     installedModel=url;modelLoadMs=performance.now()-modelStarted;
     animationTime=0; previousTime=undefined;
@@ -165,7 +178,7 @@ if(output) {
   app.innerHTML=`
     <header><div class="brand"><span class="mark">▱</span><div>Portrait <b>Direct</b><small>LIGHT FIELD · LOCAL FIRST</small></div></div><span class="pill" id="connection">Preview mode</span></header>
     <main><section class="stage"><div class="stage-top"><span class="eyebrow">YOUR SPACE, IN THREE DIMENSIONS</span><span class="live-dot"></span></div>
-      <div class="canvas-wrap"><canvas id="preview" aria-label="Interactive 3D preview"></canvas><div class="preview-badge">2D PREVIEW</div><div id="focus-marker" class="focus-marker" hidden aria-hidden="true"></div><div id="model-loading" class="model-loading" role="status" hidden></div><div id="presenting-cover" hidden>Rendering on your Portrait<span>Laptop preview is sleeping to save energy.</span></div></div>
+      <div class="canvas-wrap"><canvas id="preview" aria-label="Interactive 3D preview"></canvas><div class="preview-badge">2D PREVIEW</div><div id="focus-guide-badge" hidden aria-hidden="true">FOCAL PLANE</div><div id="focus-marker" class="focus-marker" hidden aria-hidden="true"></div><div id="model-loading" class="model-loading" role="status" hidden></div><div id="presenting-cover" hidden>Rendering on your Portrait<span>Laptop preview is sleeping to save energy.</span></div></div>
       <div class="stage-bottom"><div><span class="eyebrow">NOW SHOWING</span><h1 id="scene-name">Purple triangle</h1><p id="scene-description">A little focus, a lot of typing. Drag to turn.</p></div><button id="animate" class="secondary">Play working</button></div>
       <div class="metrics"><div><small>RENDER POLICY</small><strong id="policy">On demand</strong></div><div><small>VIEWS / FRAME</small><strong id="view-count">48</strong></div><div><small>CPU SUBMISSION</small><strong id="submit">—</strong></div><div><small>PREVIEW FRAMES</small><strong id="frames">0</strong></div></div>
       <p id="notice" role="alert"></p>
@@ -213,14 +226,16 @@ if(output) {
     slider.addEventListener('input',()=>update({[axis]:THREE.MathUtils.degToRad(slider.valueAsNumber)}));
   }
   document.querySelector('#reset-rotation')!.addEventListener('click',()=>update(defaultRotation));
-  document.querySelector('#focus-depth')!.addEventListener('input',e=>{
-    pickingFocus=false;update({focusDepth:Number((e.target as HTMLInputElement).value),focusPoint:undefined});
+  const focusSlider=document.querySelector<HTMLInputElement>('#focus-depth')!;
+  focusSlider.addEventListener('input',()=>{
+    clearTimeout(focusGuideTimer);focusGuideTimer=setTimeout(hideFocusGuide,focusGuideIdleMs);
+    pickingFocus=false;update({focusDepth:focusSlider.valueAsNumber,focusPoint:undefined});
   });
   document.querySelector('#pick-focus')!.addEventListener('click',()=>{
-    pickingFocus=!pickingFocus;refreshFocus();
+    hideFocusGuide();pickingFocus=!pickingFocus;refreshFocus();
   });
   document.querySelector('#reset-focus')!.addEventListener('click',()=>{
-    pickingFocus=false;update({focusDepth:0,focusPoint:undefined});
+    hideFocusGuide();pickingFocus=false;update({focusDepth:0,focusPoint:undefined});
   });
   document.querySelector('#mode')!.addEventListener('change',e=>update({mode:(e.target as HTMLSelectElement).value as OutputMode}));
   document.querySelector('#model')!.addEventListener('click',()=>native?send({type:'importModel'}):(document.querySelector('#model-file') as HTMLInputElement).click());
@@ -233,7 +248,7 @@ if(output) {
   });
   document.querySelector('#reset')!.addEventListener('click',()=>{
     if(settings.modelUrl?.startsWith('blob:')) URL.revokeObjectURL(settings.modelUrl);
-    animationTime=0; previousTime=undefined;pickingFocus=false;
+    animationTime=0; previousTime=undefined;hideFocusGuide();pickingFocus=false;
     update({scene:'triangle',modelUrl:undefined,modelName:undefined,...defaultRotation,zoom:1,focusDepth:0,focusPoint:undefined,animate:false});
   });
   document.querySelector('#display')!.addEventListener('change',e=>{selectedDisplay=Number((e.target as HTMLSelectElement).value);refresh();});
@@ -318,7 +333,7 @@ function refreshFocus(aspect?:number) {
   button.textContent=pickingFocus?'Cancel picking':settings.focusPoint?'Pick another point':'Pick focus point';
   button.setAttribute('aria-pressed',String(pickingFocus));
   button.disabled=modelLoading||host.presenting;
-  document.querySelector('#focus-hint')!.textContent=pickingFocus?'Click a surface in the preview to focus on it.':settings.focusPoint?'Focus follows the selected point as the model turns.':'Back ← → Front. Pick a point to follow it as the model turns. Focus changes depth in 3D output; the 2D view stays sharp.';
+  document.querySelector('#focus-hint')!.textContent=pickingFocus?'Click a surface in the preview to focus on it.':settings.focusPoint?'Focus follows the selected point as the model turns.':'Back ← → Front. The blue slice shows focus depth as you adjust. Pick a point to keep it in focus as the model turns.';
   const canvas=document.querySelector<HTMLCanvasElement>('#preview')!;
   canvas.style.cursor=pickingFocus?'crosshair':'grab';
   const marker=document.querySelector<HTMLElement>('#focus-marker')!;
